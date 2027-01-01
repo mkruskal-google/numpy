@@ -269,10 +269,10 @@ stringdtype_effective_na_descr(int ndescrs, PyArray_Descr *const descrs[])
  * with a mix of different dtypes (for example when creating an array
  * from a list of scalars).
  */
-static PyArray_StringDTypeObject *
-common_instance(PyArray_StringDTypeObject *dtype1, PyArray_StringDTypeObject *dtype2)
+static PyArray_Descr *
+common_instance(PyArray_Descr *dtype1, PyArray_Descr *dtype2)
 {
-    PyArray_Descr *descrs[2] = {(PyArray_Descr *)dtype1, (PyArray_Descr *)dtype2};
+    PyArray_Descr *descrs[2] = {dtype1, dtype2};
     PyObject *out_na_object = NULL;
     int out_coerce = 1;
 
@@ -283,7 +283,7 @@ common_instance(PyArray_StringDTypeObject *dtype1, PyArray_StringDTypeObject *dt
         return NULL;
     }
 
-    return (PyArray_StringDTypeObject *)new_stringdtype_instance(
+    return (PyArray_Descr *)new_stringdtype_instance(
             out_na_object, out_coerce);
 }
 
@@ -354,7 +354,7 @@ as_pystring(PyObject *scalar, int coerce)
 }
 
 static PyArray_Descr *
-string_discover_descriptor_from_pyobject(PyTypeObject *NPY_UNUSED(cls),
+string_discover_descriptor_from_pyobject(PyArray_DTypeMeta *NPY_UNUSED(cls),
                                          PyObject *obj)
 {
     PyObject *val = as_pystring(obj, 1);
@@ -372,8 +372,9 @@ string_discover_descriptor_from_pyobject(PyTypeObject *NPY_UNUSED(cls),
 // Take a python object `obj` and insert it into the array of dtype `descr` at
 // the position given by dataptr.
 NPY_NO_EXPORT int
-stringdtype_setitem(PyArray_StringDTypeObject *descr, PyObject *obj, char **dataptr)
+stringdtype_setitem(PyArray_Descr *descr_, PyObject *obj, char *dataptr)
 {
+    PyArray_StringDTypeObject *descr = (PyArray_StringDTypeObject *)descr_;
     npy_packed_static_string *sdata = (npy_packed_static_string *)dataptr;
 
     // borrowed reference
@@ -435,8 +436,9 @@ stringdtype_setitem(PyArray_StringDTypeObject *descr, PyObject *obj, char **data
 }
 
 static PyObject *
-stringdtype_getitem(PyArray_StringDTypeObject *descr, char **dataptr)
+stringdtype_getitem(PyArray_Descr *descr_, char *dataptr)
 {
+    PyArray_StringDTypeObject *descr = (PyArray_StringDTypeObject *)descr_;
     PyObject *val_obj = NULL;
     npy_packed_static_string *psdata = (npy_packed_static_string *)dataptr;
     npy_static_string sdata = {0, NULL};
@@ -505,7 +507,7 @@ nonzero(void *data, void *arr)
 // Implementation of PyArray_CompareFunc.
 // Compares unicode strings by their code points.
 static int
-compare(void *a, void *b, void *arr)
+compare(const void *a, const void *b, void *arr)
 {
     PyArray_StringDTypeObject *descr = (PyArray_StringDTypeObject *)PyArray_DESCR(arr);
     // acquire the allocator here but let _compare get its own reference via
@@ -519,15 +521,15 @@ compare(void *a, void *b, void *arr)
 
 // We assume the allocator mutex is already held.
 static int
-_compare_impl(void *a, void *b, PyArray_StringDTypeObject *descr_a,
+_compare_impl(const void *a, const void *b, PyArray_StringDTypeObject *descr_a,
               PyArray_StringDTypeObject *descr_b, int descending, int *cmp)
 {
     npy_string_allocator *allocator_a = descr_a->allocator;
     npy_string_allocator *allocator_b = descr_b->allocator;
-    const npy_packed_static_string *ps_a = (npy_packed_static_string *)a;
+    const npy_packed_static_string *ps_a = (const npy_packed_static_string *)a;
     npy_static_string s_a = {0, NULL};
     int a_is_null = NpyString_load(allocator_a, ps_a, &s_a);
-    const npy_packed_static_string *ps_b = (npy_packed_static_string *)b;
+    const npy_packed_static_string *ps_b = (const npy_packed_static_string *)b;
     npy_static_string s_b = {0, NULL};
     int b_is_null = NpyString_load(allocator_b, ps_b, &s_b);
     if (NPY_UNLIKELY(a_is_null == -1 || b_is_null == -1)) {
@@ -582,7 +584,7 @@ _compare_impl(void *a, void *b, PyArray_StringDTypeObject *descr_a,
 
 // We assume the allocator mutex is already held.
 NPY_NO_EXPORT int
-_compare(void *a, void *b, PyArray_StringDTypeObject *descr_a,
+_compare(const void *a, const void *b, PyArray_StringDTypeObject *descr_a,
          PyArray_StringDTypeObject *descr_b, int *cmp)
 {
     return _compare_impl(a, b, descr_a, descr_b, 0, cmp);
@@ -593,7 +595,7 @@ stringdtype_binsearch_compare(const void *a, const void *b,
                               PyArrayObject *arr_a, PyArrayObject *arr_b)
 {
     int cmp = 0;
-    _compare((void *)a, (void *)b,
+    _compare(a, b,
              (PyArray_StringDTypeObject *)PyArray_DESCR(arr_a),
              (PyArray_StringDTypeObject *)PyArray_DESCR(arr_b), &cmp);
     return cmp;
@@ -607,7 +609,7 @@ _sort_compare(const void *a, const void *b, void *context)
         (PyArray_StringDTypeObject *)sort_context->descriptors[0];
 
     int cmp = 0;
-    _compare_impl((void *)a, (void *)b, sdescr, sdescr, 0, &cmp);
+    _compare_impl(a, b, sdescr, sdescr, 0, &cmp);
     return cmp;
 }
 
@@ -619,7 +621,7 @@ _sort_compare_descending(const void *a, const void *b, void *context)
         (PyArray_StringDTypeObject *)sort_context->descriptors[0];
 
     int cmp = 0;
-    _compare_impl((void *)a, (void *)b, sdescr, sdescr, 1, &cmp);
+    _compare_impl(a, b, sdescr, sdescr, 1, &cmp);
     return cmp;
 }
 
@@ -633,13 +635,14 @@ static PyArray_CompareFunc *stringdtype_sort_compares[2] = {
 // PyArray_ArgFunc
 // The max element is the one with the highest unicode code point.
 static int
-argmax(char *data, npy_intp n, npy_intp *max_ind, void *arr)
+argmax(void *data_void, npy_intp n, npy_intp *max_ind, void *arr)
 {
     /* A singleton needs no comparison or allocator access. */
     if (n == 1) {
         *max_ind = 0;
         return 0;
     }
+    char *data = (char *)data_void;
     PyArray_StringDTypeObject *descr = (PyArray_StringDTypeObject *)PyArray_DESCR(arr);
     npy_intp elsize = ((PyArray_Descr *)descr)->elsize;
     npy_intp ind = 0;
@@ -662,13 +665,14 @@ argmax(char *data, npy_intp n, npy_intp *max_ind, void *arr)
 // PyArray_ArgFunc
 // The min element is the one with the lowest unicode code point.
 static int
-argmin(char *data, npy_intp n, npy_intp *min_ind, void *arr)
+argmin(void *data_void, npy_intp n, npy_intp *min_ind, void *arr)
 {
     /* A singleton needs no comparison or allocator access. */
     if (n == 1) {
         *min_ind = 0;
         return 0;
     }
+    char *data = (char *)data_void;
     PyArray_StringDTypeObject *descr = (PyArray_StringDTypeObject *)PyArray_DESCR(arr);
     npy_intp elsize = ((PyArray_Descr *)descr)->elsize;
     npy_intp ind = 0;
@@ -688,8 +692,8 @@ argmin(char *data, npy_intp n, npy_intp *min_ind, void *arr)
     return 0;
 }
 
-static PyArray_StringDTypeObject *
-stringdtype_ensure_canonical(PyArray_StringDTypeObject *self)
+static PyArray_Descr *
+stringdtype_ensure_canonical(PyArray_Descr *self)
 {
     Py_INCREF(self);
     return self;
@@ -721,7 +725,7 @@ fail:
 
 static int
 stringdtype_get_clear_loop(void *NPY_UNUSED(traverse_context),
-                           PyArray_Descr *NPY_UNUSED(descr),
+                           const PyArray_Descr *NPY_UNUSED(descr),
                            int NPY_UNUSED(aligned),
                            npy_intp NPY_UNUSED(fixed_stride),
                            PyArrayMethod_TraverseLoop **out_loop,
@@ -938,8 +942,9 @@ stringdtype_new(PyTypeObject *NPY_UNUSED(cls), PyObject *args, PyObject *kwds)
 }
 
 static void
-stringdtype_dealloc(PyArray_StringDTypeObject *self)
+stringdtype_dealloc(PyObject *self_obj)
 {
+    PyArray_StringDTypeObject *self = (PyArray_StringDTypeObject *)self_obj;
     Py_XDECREF(self->na_object);
     // this can be null if an error happens while initializing an instance
     if (self->allocator != NULL) {
@@ -951,8 +956,9 @@ stringdtype_dealloc(PyArray_StringDTypeObject *self)
 }
 
 static PyObject *
-stringdtype_repr(PyArray_StringDTypeObject *self)
+stringdtype_repr(PyObject *self_obj)
 {
+    PyArray_StringDTypeObject *self = (PyArray_StringDTypeObject *)self_obj;
     PyObject *ret = NULL;
     // borrow reference
     PyObject *na_object = self->na_object;
@@ -1117,9 +1123,9 @@ PyArray_DTypeMeta PyArray_StringDType = {
                         "numpy.dtypes.StringDType",
                 .tp_basicsize = sizeof(PyArray_StringDTypeObject),
                 .tp_new = stringdtype_new,
-                .tp_dealloc = (destructor)stringdtype_dealloc,
-                .tp_repr = (reprfunc)stringdtype_repr,
-                .tp_str = (reprfunc)stringdtype_repr,
+                .tp_dealloc = stringdtype_dealloc,
+                .tp_repr = stringdtype_repr,
+                .tp_str = stringdtype_repr,
                 .tp_methods = PyArray_StringDType_methods,
                 .tp_members = PyArray_StringDType_members,
                 .tp_getset = PyArray_StringDType_getset,
